@@ -1,3 +1,4 @@
+import AppKit
 import CoreBluetooth
 import Foundation
 import IOBluetooth
@@ -33,6 +34,13 @@ final class Earbuds: NSObject, ObservableObject {
     enum AudioLink: Equatable { case unknown, thisMac, elsewhere, connecting, releasing, failed }
     @Published private(set) var audio: AudioLink = .unknown
 
+    /// Smoothed signal strength in dBm while `trackSignal` is on.
+    @Published private(set) var signal: Double?
+    private var signalTask: Task<Void, Never>?
+
+    /// Bluetooth Classic address, which also names the earbuds' audio devices on the Mac.
+    var classicAddress: String? { classic?.addressString?.normalizedAddress ?? defaults.string(forKey: Key.address) }
+
     private(set) var lastANC = NoiseMode.defaultANC
     private(set) var lastTransparency = NoiseMode.defaultTransparency
     private(set) var lastCustomBands = [Int](repeating: 0, count: EQSetting.frequencies.count)
@@ -50,7 +58,7 @@ final class Earbuds: NSObject, ObservableObject {
     private var disconnectNotification: IOBluetoothUserNotification?
     private var audioTask: Task<Void, Never>?
 
-    private enum Key { static let address = "classicAddress", peripheral = "peripheralID", savedEQs = "savedEQs", customBands = "customBands" }
+    private enum Key { static let address = "classicAddress", peripheral = "peripheralID", savedEQs = "savedEQs", customBands = "customBands", audition = "eqBeforeAudition" }
 
     override init() {
         super.init()
@@ -178,6 +186,49 @@ final class Earbuds: NSObject, ObservableObject {
     func setEQ(_ setting: EQSetting) { write(setting.data, to: .equalizer) }
     func setCustomEQ(_ bands: [Int]) { setEQ(EQSetting(id: EQSetting.customID, bands: bands)) }
 
+    // MARK: Auditioning
+
+    /// Trying out curves must never lose the user's own equalizer, even if the app quits or the
+    /// earbuds drop out halfway, so it is stored first and put back on the next connection.
+    private(set) var auditioning = false
+
+    func beginAudition() {
+        guard !auditioning, let equalizer else { return }
+        auditioning = true
+        defaults.set(equalizer.data, forKey: Key.audition)
+    }
+
+    func audition(_ bands: [Int]) { if auditioning { setCustomEQ(bands) } }
+
+    /// Ends with `keep`, or with the equalizer that was active before.
+    func endAudition(keep: EQSetting? = nil) {
+        guard auditioning else { return }
+        auditioning = false
+        guard isReady else { if let keep { defaults.set(keep.data, forKey: Key.audition) }; return }
+        if let setting = keep ?? storedBeforeAudition { setEQ(setting) }
+        defaults.removeObject(forKey: Key.audition)
+    }
+
+    var storedBeforeAudition: EQSetting? { defaults.data(forKey: Key.audition).flatMap(EQSetting.init(data:)) }
+
+    /// Applies several settings, spaced out because the earbuds take one at a time.
+    func apply(noise: NoiseMode, eq: EQSetting, gaming: Bool, sleep: Bool) {
+        let steps: [() -> Void] = [{ self.setNoise(noise) }, { self.setEQ(eq) }, { self.setGaming(gaming) }, { self.setSleep(sleep) }]
+        Task { for step in steps { step(); try? await Task.sleep(for: .milliseconds(150)) } }
+    }
+
+    func trackSignal(_ on: Bool) {
+        signalTask?.cancel()
+        signal = nil
+        guard on else { return }
+        signalTask = Task { [weak self] in
+            while !Task.isCancelled {
+                if self?.isReady == true { self?.peripheral?.readRSSI() } else { self?.signal = nil }
+                try? await Task.sleep(for: .milliseconds(800))
+            }
+        }
+    }
+
     func rename(_ newName: String) -> Bool {
         guard let data = P10.setName(newName),
               let limit = peripheral?.maximumWriteValueLength(for: .withoutResponse), data.count <= limit else { return false }
@@ -202,6 +253,28 @@ final class Earbuds: NSObject, ObservableObject {
     }
 
     private func persistEQs() { defaults.set(try? JSONEncoder().encode(savedEQs), forKey: Key.savedEQs) }
+
+    #if DEBUG
+    /// Shows the interface without earbuds. Settings change on screen only.
+    func startDemo() {
+        central.delegate = nil
+        if ProcessInfo.processInfo.environment["SPUD_DEMO"] == "lost" {
+            link = .searching; audio = .elsewhere
+            Task {
+                let hide = ProcessInfo.processInfo.environment["SPUD_HIDE"] != nil
+                try? await Task.sleep(for: .seconds(3)); if hide { NSApp.hide(nil) }
+                try? await Task.sleep(for: .seconds(1)); link = .notFound
+                try? await Task.sleep(for: .seconds(4)); if hide { NSApp.unhide(nil) }
+            }
+            return
+        }
+        link = .ready; audio = .thisMac; name = "potato buds"; firmware = "2.0.1"
+        battery = Battery(data: Data([0x43, 0x4B, 0]))
+        noise = .anc(.commuting, level: 3); equalizer = BudScene.defaults[0].eq
+        gaming = false; sleep = false; balance = 50; signal = -62
+        touch = [.singleLeft: .none, .singleRight: .none, .doubleLeft: .noise, .doubleRight: .playPause, .tripleLeft: .previous, .tripleRight: .next]
+    }
+    #endif
 
     // MARK: Reading and writing
 
@@ -250,7 +323,7 @@ final class Earbuds: NSObject, ObservableObject {
             guard let setting = EQSetting(data: data) else { return }
             equalizer = setting
             // Remember only hand-made curves, so "Custom" returns to them after trying a preset.
-            if setting.id == EQSetting.customID, TunedEQ.matching(setting) == nil,
+            if !auditioning, defaults.object(forKey: Key.audition) == nil, setting.id == EQSetting.customID, TunedEQ.matching(setting) == nil,
                !savedEQs.contains(where: { $0.bands == setting.bands }) {
                 lastCustomBands = setting.bands
                 defaults.set(setting.bands, forKey: Key.customBands)
@@ -338,6 +411,11 @@ extension Earbuds: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
     }
 
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        guard error == nil else { return }
+        MainActor.assumeIsolated { signal = Proximity.smooth(signal, RSSI.doubleValue) }
+    }
+
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         MainActor.assumeIsolated {
             guard let service = peripheral.services?.first else { central.cancelPeripheralConnection(peripheral); return }
@@ -358,6 +436,10 @@ extension Earbuds: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             searchTimeout?.cancel()
             link = .ready
+            if !auditioning, let setting = storedBeforeAudition {
+                setEQ(setting)
+                defaults.removeObject(forKey: Key.audition)
+            }
             readAll()
         }
     }

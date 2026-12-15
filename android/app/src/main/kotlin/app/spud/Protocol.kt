@@ -72,6 +72,9 @@ object P10 {
     }
 }
 
+/** Battery levels carried in the advertisement, so they can be read without connecting. */
+fun P10.advertisedBattery(data: ByteArray): Battery? = if (advertisedAddresses(data) == null) null else Battery.parse(data.copyOfRange(5, 8))
+
 fun ByteArray.ints() = IntArray(size) { this[it].toInt() and 0xFF }
 fun IntArray.toBytes() = ByteArray(size) { this[it].toByte() }
 

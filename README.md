@@ -34,6 +34,20 @@ Release builds use the debug signing key, which is fine for your own phone but n
 - The earbuds may accept one controlling app at a time. Close the Spigen app if they are not found.
 - Firmware update is left out on purpose: a failed update can brick the earbuds. Use the Spigen app for that.
 
+## Features beyond the Spigen app
+
+| Feature | Notes |
+| --- | --- |
+| Find my EQ | Eight blind A/B rounds with your own music. Pairs are matched in loudness. The old equalizer is stored first and restored if the test is stopped, the app quits or the earbuds drop out. |
+| Scenes | Noise control, equalizer, gaming and sleep together. |
+| Battery history and alerts | 90 days, stored only on the device. The Mac logs while Spud runs; Android reads the advertisement about every 15 minutes while audio is connected. |
+| Find my buds | Rising tone, signal meter, last seen. Location is optional and stays on the device. |
+| Mic guard | The Mac switches microphone automatically. Android does not allow that, so the app guides you to the earbuds' "Phone calls" setting and shows whether it is off. |
+
+The shared logic is in `Sources/P10Core/Features.swift` and `android/.../Features.kt`. Change both together.
+
+To see the Mac interface without earbuds, run a debug build with `SPUD_DEMO=1` set.
+
 ## Two devices
 
 No multipoint (two live audio connections) setting is known for this model, and Spud cannot add one: it would need new firmware. Instead, **Release** and **Use on this Mac** hand audio over. Settings use a separate Bluetooth LE link, so Spud can still change them without the Mac's audio connection.

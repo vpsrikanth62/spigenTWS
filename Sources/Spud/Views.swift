@@ -5,22 +5,65 @@ import SwiftUI
 /// property wrapper type directly keeps the app buildable with just the Command Line Tools.
 typealias ViewState = SwiftUI.State
 
+enum Pane: String, CaseIterable, Identifiable {
+    case home = "Home", sound = "Sound", controls = "Controls", battery = "Battery", find = "Find my buds"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .home: return "house"
+        case .sound: return "slider.vertical.3"
+        case .controls: return "hand.tap"
+        case .battery: return "battery.75percent"
+        case .find: return "location.magnifyingglass"
+        }
+    }
+    /// These show useful information even when the earbuds are away.
+    var worksOffline: Bool { self == .battery || self == .find }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var earbuds: Earbuds
+    @ViewState private var pane: Pane? = {
+        #if DEBUG
+        if let name = ProcessInfo.processInfo.environment["SPUD_PANE"] { return Pane(rawValue: name) }
+        #endif
+        return .home
+    }()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HeaderView()
-                if earbuds.isReady {
-                    GroupBox("Noise control") { NoiseSection().padding(8) }
-                    GroupBox("Equalizer") { EqualizerSection().padding(8) }
-                    GroupBox("Sound and modes") { ModesSection().padding(8) }
-                    GroupBox("Touch controls") { TouchSection().padding(8) }
-                    GroupBox("Device") { DeviceSection().padding(8) }
+        NavigationSplitView {
+            List(Pane.allCases, selection: $pane) { Label($0.rawValue, systemImage: $0.icon).tag($0) }
+                .navigationSplitViewColumnWidth(min: 170, ideal: 185, max: 240)
+        } detail: {
+            let pane = pane ?? .home
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HeaderView()
+                    if earbuds.isReady || pane.worksOffline {
+                        switch pane {
+                        case .home:
+                            SceneSection()
+                            GroupBox("Noise control") { NoiseSection().padding(8) }
+                            GroupBox("Modes") { ModesSection().padding(8) }
+                        case .sound:
+                            FindEQBanner()
+                            GroupBox("Equalizer") { EqualizerSection().padding(8) }
+                            GroupBox("Balance") { BalanceSection().padding(8) }
+                        case .controls:
+                            GroupBox("Touch controls") { TouchSection().padding(8) }
+                            MicSection()
+                            GroupBox("Device") { DeviceSection().padding(8) }
+                        case .battery: BatteryPane()
+                        case .find: FindPane()
+                        }
+                    }
                 }
+                .padding(20)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
             }
-            .padding(20)
+            .id(pane)
+            .navigationTitle(pane.rawValue)
         }
     }
 }
@@ -54,7 +97,7 @@ struct HeaderView: View {
                 Text(earbuds.link == .searching ? "Looking for your earbuds…" : "Connecting…").foregroundStyle(.secondary)
             }
         case .notFound:
-            Text("Earbuds not found. Take them out of the case, check they are connected to this Mac, and close the Spigen app on any phone or Mac.")
+            Text("Earbuds not found. Take them out of the case, check they are connected to this Mac, and close Spud or the Spigen app on your phone.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button("Search again") { earbuds.search() }
         case .bluetoothOff:
@@ -146,7 +189,7 @@ struct NoiseSection: View {
 
             switch earbuds.noise {
             case let .anc(scene, level):
-                Picker("Scene", selection: Binding(get: { scene }, set: { earbuds.setNoise(.anc($0, level: level)) })) {
+                Picker("Place", selection: Binding(get: { scene }, set: { earbuds.setNoise(.anc($0, level: level)) })) {
                     ForEach(ANCScene.allCases) { Text($0.rawValue).tag($0) }
                 }
                 if scene.levels.count > 1 {
@@ -323,7 +366,7 @@ private struct BandSlider: View {
 
 // MARK: - Modes
 
-private struct ModesSection: View {
+private struct BalanceSection: View {
     @EnvironmentObject private var earbuds: Earbuds
     @ViewState private var balance = 50.0
     @ViewState private var editing = false
@@ -334,18 +377,28 @@ private struct ModesSection: View {
     }
 
     var body: some View {
+        HStack {
+            Slider(value: $balance, in: 0...100) { Text("Balance") } minimumValueLabel: { Text("L") } maximumValueLabel: { Text("R") }
+                onEditingChanged: { active in
+                    editing = active
+                    if !active { earbuds.setBalance(Int(balance.rounded())) }
+                }
+                .labelsHidden()
+            Text(balanceText).monospacedDigit().frame(width: 80, alignment: .trailing)
+            Button("Center") { balance = 50; earbuds.setBalance(50) }.disabled(earbuds.balance == 50)
+        }
+        .onAppear { sync() }
+        .onChange(of: earbuds.balance) { sync() }
+    }
+
+    private func sync() { if !editing, let b = earbuds.balance { balance = Double(b) } }
+}
+
+private struct ModesSection: View {
+    @EnvironmentObject private var earbuds: Earbuds
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Balance")
-                Slider(value: $balance, in: 0...100) { Text("Balance") } minimumValueLabel: { Text("L") } maximumValueLabel: { Text("R") }
-                    onEditingChanged: { active in
-                        editing = active
-                        if !active { earbuds.setBalance(Int(balance.rounded())) }
-                    }
-                    .labelsHidden()
-                Text(balanceText).monospacedDigit().frame(width: 80, alignment: .trailing)
-                Button("Center") { balance = 50; earbuds.setBalance(50) }.disabled(earbuds.balance == 50)
-            }
             Toggle(isOn: Binding(get: { earbuds.gaming ?? false }, set: earbuds.setGaming)) {
                 Text("Gaming mode")
                 Text("Lower audio delay for games and video.").foregroundStyle(.secondary)
@@ -355,11 +408,8 @@ private struct ModesSection: View {
                 Text("Turns touch controls off while active.").foregroundStyle(.secondary)
             }
         }
-        .onAppear { sync() }
-        .onChange(of: earbuds.balance) { sync() }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
-
-    private func sync() { if !editing, let b = earbuds.balance { balance = Double(b) } }
 }
 
 // MARK: - Touch controls

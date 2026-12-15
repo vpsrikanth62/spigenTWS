@@ -62,5 +62,6 @@ class ProtocolTest {
         val adv = bytes("4d 4d 2d 00 6e 4c 50 00 d1 ce 84 11 02 22 55 44 33 03 11 02 22 88 77 66")
         assertEquals(listOf("02:11:22:33:44:55", "02:11:22:66:77:88"), P10.advertisedAddresses(adv))
         assertNull(P10.advertisedAddresses(bytes("00 00 2d")))
+        assertEquals(Battery(Level(76, false), Level(80, false), null), P10.advertisedBattery(adv))
     }
 }

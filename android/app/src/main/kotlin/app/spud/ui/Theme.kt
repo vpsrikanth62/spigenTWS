@@ -34,7 +34,7 @@ private val Light = lightColorScheme(
 )
 
 @Immutable
-data class BudColors(val left: Brush, val right: Brush, val empty: Color, val curve: Brush)
+data class BudColors(val left: Brush, val right: Brush, val empty: Color, val curve: Brush, val leftLine: Color, val rightLine: Color)
 
 val LocalBudColors = staticCompositionLocalOf<BudColors> { error("SpudTheme missing") }
 
@@ -47,6 +47,9 @@ fun SpudTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> 
         right = Brush.verticalGradient(Coral, BUD_TOP, BUD_TOP + BUD_HEIGHT),
         empty = if (dark) Color(0xFF352E62) else Color(0xFFD9D3EE),
         curve = Brush.horizontalGradient(Coral),
+        // Chart lines, checked for contrast and colour-blind separation on each background.
+        leftLine = if (dark) Color(0xFF8F80EE) else Color(0xFF5B4BC4),
+        rightLine = if (dark) Color(0xFFE8604A) else Color(0xFFE0483F),
     )
     val base = Typography()
     CompositionLocalProvider(LocalBudColors provides buds) {

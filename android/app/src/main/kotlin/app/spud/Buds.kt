@@ -40,7 +40,19 @@ data class BudsState(
     val lastTransparency: Noise = Noise.defaultTransparency,
     /** Whether audio is connected to this phone. Null while unknown. */
     val audioHere: Boolean? = null,
+    /** Whether calls and apps can use the earbuds' microphone. Null while unknown. */
+    val micInUse: Boolean? = null,
+    /** Smoothed signal strength in dBm while it is being tracked. */
+    val signal: Double? = null,
+    val scenes: List<BudScene> = BudScene.defaults,
+    val eqTest: EqTest? = null,
 )
+
+/** A Find my EQ session. [playing] is 0 for A (or "before") and 1 for B (or "new"). */
+data class EqTest(val finder: EqFinder = EqFinder(), val before: Eq, val playing: Int = 0, val heard: Set<Int> = emptySet()) {
+    val curves: Pair<List<Int>, List<Int>> get() = finder.pair ?: EqFinder.matched(before.bands, finder.result)
+    val current: List<Int> get() = if (playing == 0) curves.first else curves.second
+}
 
 /**
  * Single owner of the link to the earbuds. Call on the main thread only.
@@ -55,7 +67,7 @@ class Buds(private val context: Context) {
     private val prefs = context.getSharedPreferences("spud", Context.MODE_PRIVATE)
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
-    private val _state = MutableStateFlow(BudsState(saved = loadSaved(), lastCustom = loadCustom()))
+    private val _state = MutableStateFlow(BudsState(saved = loadSaved(), lastCustom = loadCustom(), scenes = loadScenes()))
     val state: StateFlow<BudsState> = _state.asStateFlow()
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -70,6 +82,11 @@ class Buds(private val context: Context) {
     private var addresses = emptyList<String>()
     private var pairing: BluetoothDevice? = null
     private var a2dp: BluetoothProfile? = null
+    private var headset: BluetoothProfile? = null
+    private var signalJob: Job? = null
+
+    /** Called with each battery reading while connected. */
+    var onBattery: (Battery) -> Unit = {}
     private var demo = false
 
     // MARK: Lifecycle
@@ -85,7 +102,12 @@ class Buds(private val context: Context) {
         users = (users - 1).coerceAtLeast(0)
         if (users > 0) return
         releaseJob?.cancel()
-        releaseJob = scope.launch { delay(10_000); if (_state.value.link != Link.Pairing) shutDown(Link.Searching) }
+        // Choosing a song in another app is part of the EQ test, so that gets longer.
+        releaseJob = scope.launch {
+            delay(if (_state.value.eqTest != null) 10 * 60_000L else 10_000L)
+            if (_state.value.eqTest != null) { endEqTest(null); delay(1_000) }
+            if (_state.value.link != Link.Pairing) shutDown(Link.Searching)
+        }
     }
 
     fun requiredPermissions(): Array<String> =
@@ -169,6 +191,7 @@ class Buds(private val context: Context) {
             return
         }
         addresses = found
+        prefs.edit().putStringSet("addresses", found.toSet()).apply()
         stopScan()
         refreshAudio()
         connect(result.device)
@@ -204,6 +227,7 @@ class Buds(private val context: Context) {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
         }
         // System broadcasts still arrive at a receiver that is closed to other apps.
         if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -215,9 +239,9 @@ class Buds(private val context: Context) {
             when (intent.action) {
                 BluetoothAdapter.ACTION_STATE_CHANGED -> when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
                     BluetoothAdapter.STATE_ON -> if (users > 0) start()
-                    BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> { scanning = false; a2dp = null; shutDown(Link.BluetoothOff) }
+                    BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> { scanning = false; a2dp = null; headset = null; shutDown(Link.BluetoothOff) }
                 }
-                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> refreshAudio()
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED, BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> refreshAudio()
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                     @Suppress("DEPRECATION") val device: BluetoothDevice? = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                     if (device?.address != pairing?.address || pairing == null) return
@@ -231,17 +255,21 @@ class Buds(private val context: Context) {
     }
 
     private fun openAudioProfile() {
-        if (a2dp != null) return
+        if (a2dp == null) openProfile(BluetoothProfile.A2DP) { a2dp = it }
+        if (headset == null) openProfile(BluetoothProfile.HEADSET) { headset = it }
+    }
+
+    private fun openProfile(kind: Int, store: (BluetoothProfile?) -> Unit) {
         adapter?.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
-            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) { a2dp = proxy; refreshAudio() }
-            override fun onServiceDisconnected(profile: Int) { a2dp = null }
-        }, BluetoothProfile.A2DP)
+            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) { store(proxy); refreshAudio() }
+            override fun onServiceDisconnected(profile: Int) { store(null) }
+        }, kind)
     }
 
     private fun refreshAudio() {
-        val proxy = a2dp ?: return
-        if (addresses.isEmpty() || !permitted()) return
-        _state.update { s -> s.copy(audioHere = proxy.connectedDevices.any { it.address.uppercase() in addresses }) }
+        if (demo || addresses.isEmpty() || !permitted()) return
+        fun BluetoothProfile.hasBuds() = connectedDevices.any { it.address.uppercase() in addresses }
+        _state.update { it.copy(audioHere = a2dp?.hasBuds() ?: it.audioHere, micInUse = headset?.hasBuds() ?: it.micInUse) }
     }
 
     // MARK: Settings
@@ -265,6 +293,85 @@ class Buds(private val context: Context) {
         scope.launch { delay(2_000); readAll() }
     }
 
+    // MARK: Scenes
+
+    /** Applies [scene] and returns what was active before, for undo. */
+    fun apply(scene: BudScene): BudScene? {
+        val before = currentAsScene("Previous")
+        setNoise(scene.noise); setEq(scene.eq); setGaming(scene.gaming); setSleep(scene.sleep)
+        return before
+    }
+
+    fun currentAsScene(name: String): BudScene? = _state.value.run {
+        BudScene(name, noise ?: return null, eq ?: return null, gaming ?: return null, sleep ?: return null)
+    }
+
+    fun setScenes(scenes: List<BudScene>) {
+        _state.update { it.copy(scenes = scenes) }
+        prefs.edit().putString("scenes", JSONArray(scenes.map { it.toJson() }).toString()).apply()
+    }
+
+    private fun loadScenes(): List<BudScene> = runCatching {
+        val json = JSONArray(prefs.getString("scenes", null))
+        List(json.length()) { json.getJSONObject(it) }.mapNotNull(BudScene::fromJson)
+    }.getOrDefault(BudScene.defaults)
+
+    // MARK: Find my EQ
+    // The user's own equalizer is stored first and put back on the next connection, so quitting
+    // or losing the earbuds halfway never leaves a test curve behind.
+
+    fun startEqTest() {
+        val eq = _state.value.eq ?: return
+        prefs.edit().putString("eqBeforeTest", JSONArray(eq.bytes.ints().toList()).toString()).apply()
+        updateTest(EqTest(before = eq), 0)
+    }
+
+    fun listen(choice: Int) { _state.value.eqTest?.let { updateTest(it, choice) } }
+
+    fun answerEqTest(answer: EqFinder.Answer) {
+        val test = _state.value.eqTest ?: return
+        val finder = test.finder.answer(answer)
+        updateTest(test.copy(finder = finder, heard = emptySet()), if (finder.isDone) 1 else 0)
+    }
+
+    fun backEqTest() { _state.value.eqTest?.let { updateTest(it.copy(finder = it.finder.undo(), heard = emptySet()), 0) } }
+
+    private fun updateTest(test: EqTest, choice: Int) {
+        val next = test.copy(playing = choice, heard = test.heard + choice)
+        _state.update { it.copy(eqTest = next) }
+        setEq(Eq.custom(next.current))
+    }
+
+    /** Saves the result as [name] and uses it, or with null puts the old equalizer back. */
+    fun endEqTest(name: String?) {
+        val test = _state.value.eqTest ?: return
+        _state.update { it.copy(eqTest = null) }
+        val final = if (name != null) Eq.custom(test.finder.result).also { saveEq(name, it.bands) } else test.before
+        if (_state.value.link == Link.Ready) { setEq(final); prefs.edit().remove("eqBeforeTest").apply() }
+        else prefs.edit().putString("eqBeforeTest", JSONArray(final.bytes.ints().toList()).toString()).apply()
+    }
+
+    private fun resumeOrRestoreEq() {
+        _state.value.eqTest?.let { return setEq(Eq.custom(it.current)) }
+        val stored = runCatching { JSONArray(prefs.getString("eqBeforeTest", null)) }.getOrNull() ?: return
+        Eq.parse(List(stored.length()) { stored.getInt(it) }.toIntArray().toBytes())?.let(::setEq)
+        prefs.edit().remove("eqBeforeTest").apply()
+    }
+
+    // MARK: Signal strength
+
+    fun trackSignal(on: Boolean) {
+        signalJob?.cancel()
+        if (demo) return
+        _state.update { it.copy(signal = null) }
+        if (on) signalJob = scope.launch {
+            while (true) {
+                if (_state.value.link == Link.Ready) enqueue(Op.Signal) else _state.update { it.copy(signal = null) }
+                delay(900)
+            }
+        }
+    }
+
     fun saveEq(name: String, bands: List<Int>) = persist(_state.value.saved.filterNot { it.name == name } + SavedEq(name, bands))
     fun deleteEq(item: SavedEq) = persist(_state.value.saved - item)
     fun restoreEq(items: List<SavedEq>) = persist(items)
@@ -277,7 +384,7 @@ class Buds(private val context: Context) {
 
     /** Only hand-made curves are remembered, so "Custom" returns to them after trying a preset. */
     private fun BudsState.withEq(eq: Eq): BudsState {
-        val handMade = eq.id == Eq.CUSTOM && Preset.tuned.none { it.eq == eq } && saved.none { it.bands == eq.bands }
+        val handMade = eqTest == null && !prefs.contains("eqBeforeTest") && eq.id == Eq.CUSTOM && Preset.tuned.none { it.eq == eq } && saved.none { it.bands == eq.bands }
         if (handMade) prefs.edit().putString("custom", JSONArray(eq.bands).toString()).apply()
         return copy(eq = eq, lastCustom = if (handMade) eq.bands else lastCustom)
     }
@@ -309,7 +416,11 @@ class Buds(private val context: Context) {
         if (channel in refreshJobs) return
         val before = _state.value
         when (channel) {
-            P10.Channel.Battery -> _state.update { it.copy(battery = Battery.parse(data)) }
+            P10.Channel.Battery -> {
+                val battery = Battery.parse(data)
+                _state.update { it.copy(battery = battery) }
+                battery?.let(onBattery)
+            }
             P10.Channel.Version -> _state.update { it.copy(firmware = P10.parseVersion(data)) }
             P10.Channel.Touch -> _state.update { it.copy(touch = TouchKey.parse(data)) }
             P10.Channel.Equalizer -> Eq.parse(data)?.let { eq -> _state.update { it.withEq(eq) } }
@@ -346,6 +457,7 @@ class Buds(private val context: Context) {
         data class Read(val channel: P10.Channel) : Op
         data class Write(val channel: P10.Channel, val data: ByteArray) : Op
         data class Notify(val channel: P10.Channel) : Op
+        data object Signal : Op
     }
 
     private val queue = ArrayDeque<Op>()
@@ -369,6 +481,7 @@ class Buds(private val context: Context) {
 
     @Suppress("DEPRECATION")
     private fun perform(g: BluetoothGatt, op: Op): Boolean = when (op) {
+        Op.Signal -> g.readRemoteRssi()
         is Op.Read -> channels[op.channel]?.let { g.readCharacteristic(it) } ?: false
         is Op.Write -> channels[op.channel]?.let { c ->
             val type = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
@@ -411,7 +524,13 @@ class Buds(private val context: Context) {
             enqueue(Op.Notify(P10.Channel.Status))
             enqueue(Op.Notify(P10.Channel.Battery))
             setLink(Link.Ready)
+            resumeOrRestoreEq()
             readAll()
+        }
+
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) = on(g) {
+            if (status == BluetoothGatt.GATT_SUCCESS && signalJob?.isActive == true) _state.update { it.copy(signal = Proximity.smooth(it.signal, rssi.toDouble())) }
+            done()
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) = on(g) { done() }
@@ -469,7 +588,7 @@ class Buds(private val context: Context) {
         _state.update {
             it.copy(
                 link = link, name = "potato buds", firmware = "2.0.1", battery = Battery(Level(67, false), Level(75, true), null),
-                noise = Noise.defaultAnc, eq = Preset.tuned[0].eq, gaming = true, sleep = false, balance = 50, audioHere = true,
+                noise = Noise.defaultAnc, eq = Preset.tuned[0].eq, gaming = true, sleep = false, balance = 50, audioHere = link == Link.Ready, micInUse = true, signal = (-62.0).takeIf { link == Link.Ready },
                 touch = TouchKey.entries.zip(listOf(TouchAction.None, TouchAction.None, TouchAction.NoiseControl, TouchAction.PlayPause, TouchAction.Previous, TouchAction.Next)).toMap(),
             )
         }

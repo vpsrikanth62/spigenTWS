@@ -24,12 +24,18 @@ import androidx.compose.ui.unit.sp
 import app.spud.*
 
 @Composable
-fun HomeScreen(s: BudsState, buds: Buds, openSound: () -> Unit, openBluetooth: () -> Unit) {
+fun HomeScreen(s: BudsState, buds: Buds, power: PowerState, openSound: () -> Unit, openBattery: () -> Unit, openBluetooth: () -> Unit, notify: Notify) {
     Text(s.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
     AudioStatus(s.audioHere, openBluetooth)
     Spacer(Modifier.height(2.dp))
-    Column { BatteryHero(s.battery) }
-    Spacer(Modifier.height(2.dp))
+    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).clickable(onClickLabel = "Open battery history", role = Role.Button, onClick = openBattery).padding(vertical = 8.dp)) {
+        BatteryHero(s.battery)
+        Row(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(power.summary.hoursLeft?.let { "About ${BatteryHistory.duration(it)} left" } ?: "Battery history", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    ScenesSection(s, buds, notify)
     NoiseSection(s, buds)
     Row(Modifier.height(IntrinsicSize.Max), Arrangement.spacedBy(12.dp)) {
         ModeTile("Gaming mode", "Less audio delay", Icons.Rounded.SportsEsports, s.gaming == true, Modifier.weight(1f), buds::setGaming)

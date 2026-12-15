@@ -14,7 +14,7 @@ import app.spud.Link
 
 /** One screen for everything before the controls: what is happening, why, and a single next step. */
 @Composable
-fun ConnectScreen(link: Link, allow: () -> Unit, turnOn: () -> Unit, pair: () -> Unit, search: () -> Unit, openBluetooth: () -> Unit, modifier: Modifier) {
+fun ConnectScreen(link: Link, allow: () -> Unit, turnOn: () -> Unit, pair: () -> Unit, search: () -> Unit, openBluetooth: () -> Unit, findBuds: () -> Unit, modifier: Modifier) {
     data class Copy(val title: String, val body: String, val steps: List<String> = emptyList(), val button: String? = null, val action: () -> Unit = {}, val second: String? = null)
     val pairSteps = listOf("Put both earbuds in the case and close the lid for 10 seconds.", "Turn off Bluetooth on other devices they connect to.", "Open the lid and take the earbuds out.")
     val copy = when (link) {
@@ -48,6 +48,7 @@ fun ConnectScreen(link: Link, allow: () -> Unit, turnOn: () -> Unit, pair: () ->
         }
         // The action sits at the bottom, under the thumb.
         copy.button?.let { Button(copy.action, Modifier.widthIn(max = 440.dp).fillMaxWidth().heightIn(min = 56.dp)) { Text(it, style = MaterialTheme.typography.titleMedium) } }
+        if (link == Link.NotFound) TextButton(findBuds, Modifier.padding(top = 4.dp).heightIn(min = 48.dp)) { Text("Find my buds") }
         copy.second?.let { TextButton(openBluetooth, Modifier.padding(top = 4.dp).heightIn(min = 48.dp)) { Text(it) } }
     }
 }

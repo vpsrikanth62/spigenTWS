@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import app.spud.*
 
 @Composable
-fun BudsScreen(s: BudsState, buds: Buds, openBluetooth: () -> Unit) {
+fun BudsScreen(s: BudsState, buds: Buds, openFind: () -> Unit, openBluetooth: () -> Unit) {
     var editing by rememberSaveable { mutableStateOf<TouchKey?>(null) }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var resetting by rememberSaveable { mutableStateOf(false) }
@@ -42,8 +42,10 @@ fun BudsScreen(s: BudsState, buds: Buds, openBluetooth: () -> Unit) {
             }
         }
     }
+    MicSection(s.micInUse, openBluetooth)
     Section("Device") {
         Column {
+            DeviceRow(Icons.Rounded.MyLocation, "Find my buds", "Play a sound or see where they were", openFind)
             DeviceRow(Icons.Rounded.Edit, "Name", s.name) { renaming = true }
             DeviceRow(Icons.Rounded.Bluetooth, "Audio connection", if (s.audioHere == true) "Connected to this phone" else "Open Bluetooth settings", openBluetooth)
             DeviceRow(Icons.Rounded.Memory, "Firmware", s.firmware ?: "Unknown", null)

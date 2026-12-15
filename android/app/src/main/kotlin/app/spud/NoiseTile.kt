@@ -11,7 +11,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
 class SpudApp : Application() {
-    val buds by lazy { Buds(this) }
+    val power by lazy { Power(this) }
+    val buds by lazy { Buds(this).also { it.onBattery = power::record } }
+    val finder by lazy { Finder(this) }
 }
 
 /** Quick Settings tile: each tap steps through ANC, Transparency and Off without opening the app. */

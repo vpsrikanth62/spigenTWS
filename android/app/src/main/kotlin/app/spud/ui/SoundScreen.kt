@@ -32,9 +32,10 @@ fun eqName(s: BudsState): String {
 }
 
 @Composable
-fun SoundScreen(s: BudsState, buds: Buds, notify: (String, String?, () -> Unit) -> Unit) {
+fun SoundScreen(s: BudsState, buds: Buds, findEq: () -> Unit, notify: Notify) {
     Text("Sound", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
     val eq = s.eq ?: return
+    FindEqBanner(findEq)
     val name = eqName(s)
     val mine = s.saved.firstOrNull { eq.id == Eq.CUSTOM && it.bands == eq.bands }
     val unsaved = name == "Custom"

@@ -11,8 +11,8 @@ android {
         applicationId = "app.spud"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.3"
+        versionCode = 2
+        versionName = "2.0"
     }
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {
@@ -41,4 +41,5 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // Android's own copy is a stub in unit tests.
 }

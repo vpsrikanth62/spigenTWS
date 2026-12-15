@@ -18,10 +18,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Spud</string>
   <key>CFBundleIconFile</key><string>Spud</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.3</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>2.0</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocationUsageDescription</key><string>Remembers where your earbuds were last connected, if you turn that on. It stays on this Mac.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Remembers where your earbuds were last connected, if you turn that on. It stays on this Mac.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>Connects to your SA-TW P10 earbuds to change their settings.</string>
 </dict></plist>
 PLIST
